@@ -32,7 +32,8 @@ a{color:inherit}
 <button id="more">Más</button>
 <button id="next">Siguiente</button>
 <button id="auto">Aviso al acercarme: no</button>
-<button id="food">Comer y comprar</button>
+<button id="food">Comer</button>
+<button id="shop">Comprar</button>
 </div>
 <div id="log"><div id="places"></div></div>
 <form id="form">
@@ -91,7 +92,7 @@ function draw(){
 }
 
 async function nearbyShops(){
-  const q='[out:json][timeout:20];nwr(around:600,'+pos.lat+','+pos.lon+')[name][~"^(amenity|shop)$"~"restaurant|cafe|bar|bakery|ice_cream|gift|books|craft|deli"];out center 30;';
+  const q='[out:json][timeout:20];nwr(around:600,'+pos.lat+','+pos.lon+')[name][~"^(amenity|shop)$"~"bakery|gift|books|craft|deli"];out center 30;';
   const d=await getJSON('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
   return d.elements.map(e=>{const c=e.center||e;return e.tags.name+' ('+(e.tags.amenity||e.tags.shop)+', '+dist(pos,{lat:c.lat,lon:c.lon})+' m'+(e.tags.cuisine?', '+e.tags.cuisine:'')+')'}).join('\n');
 }
@@ -123,9 +124,68 @@ $('here').onclick=()=>{
 $('more').onclick=()=>{const s=sections.shift();s?read(s.title,s.text):say('No tengo más sobre esto.')};
 $('next').onclick=()=>{const p=pos&&sorted().find(x=>!told.has(x.title));p?tell(p):say('No me quedan sitios nuevos cerca.')};
 $('auto').onclick=()=>{auto=!auto;$('auto').textContent='Aviso al acercarme: '+(auto?'sí':'no');$('auto').classList.toggle('on',auto)};
+$('shop').onclick=async()=>{
+  if(!pos){say('Pulsa primero "Empezar paseo".');return}
+  try{say('Tiendas a menos de 600 m (OpenStreetMap):\n'+(await nearbyShops()||'Nada a 600 m.'))}catch(e){say('No he podido consultar tiendas.')}
+};
+
+/* Comer: datos de Google. La clave la escribe el usuario y se queda en su móvil, nunca en el código */
+let gmaps=null;
+function loadGoogle(key){
+  return gmaps||(gmaps=new Promise((ok,ko)=>{
+    window.gmReady=ok;
+    window.gm_authFailure=()=>{store('gkey','');say('Google ha rechazado la clave. Recarga la página y vuelve a escribirla.')};
+    const s=document.createElement('script');
+    s.src='https://maps.googleapis.com/maps/api/js?loading=async&v=weekly&callback=gmReady&key='+encodeURIComponent(key);
+    s.onerror=()=>{gmaps=null;ko(new Error('sin conexión con Google'))};
+    document.head.appendChild(s);
+  }));
+}
+const MIN_REVIEWS=20,STEPS=[4.2,4.0,3.8,0];
+const LEVELS={FREE:'gratis',INEXPENSIVE:'€ (barato)',MODERATE:'€€ (medio)',EXPENSIVE:'€€€ (caro)',VERY_EXPENSIVE:'€€€€ (muy caro)'};
+function price(p){
+  const r=p.priceRange,a=r?.startPrice?.units,b=r?.endPrice?.units;
+  if(a!=null&&b!=null)return a+'–'+b+' € por persona';
+  if(a!=null)return 'desde '+a+' € por persona';
+  return LEVELS[p.priceLevel]||'precio sin dato';
+}
+function choose(list){
+  const rated=list.filter(p=>p.rating&&p.userRatingCount>=MIN_REVIEWS);
+  for(const min of STEPS){const x=rated.filter(p=>p.rating>min);if(x.length)return{min,list:x.sort((a,b)=>b.rating-a.rating)}}
+  return{min:0,list:[]};
+}
+async function searchFood(){
+  const {Place}=await google.maps.importLibrary('places');
+  const {places:found}=await Place.searchNearby({
+    fields:['displayName','rating','userRatingCount','priceLevel','priceRange','primaryTypeDisplayName','location','googleMapsURI'],
+    locationRestriction:{center:{lat:pos.lat,lng:pos.lon},radius:800},
+    includedTypes:['restaurant','cafe','bar','meal_takeaway'],
+    maxResultCount:20,language:'es',region:'es'
+  });
+  return found;
+}
+function showFood({min,list}){
+  if(!list.length){say('Google no devuelve sitios con valoraciones suficientes a 800 m.');return}
+  const box=document.createElement('div');
+  const head=document.createElement('p');
+  head.textContent=(min===4.2?'Sitios para comer con más de 4,2':min?'No hay ninguno con más de 4,2. Bajo a más de '+String(min).replace('.',','):'No hay ninguno con más de 3,8. Estos son los que hay')+' (Google Maps):';
+  box.appendChild(head);
+  for(const p of list){
+    const a=document.createElement('a');a.href=p.googleMapsURI;a.target='_blank';
+    const d=dist(pos,{lat:p.location.lat(),lon:p.location.lng()});
+    a.textContent=p.displayName+' · ★ '+p.rating.toFixed(1).replace('.',',')+' ('+p.userRatingCount+')';
+    const info=document.createElement('p');info.className='src';
+    info.textContent=(p.primaryTypeDisplayName||'Tipo sin dato')+' · '+price(p)+' · '+d+' m';
+    box.append(a,info);
+  }
+  $('log').appendChild(box);head.scrollIntoView({block:'start'});
+}
 $('food').onclick=async()=>{
   if(!pos){say('Pulsa primero "Empezar paseo".');return}
-  try{say('Cerca de ti (OpenStreetMap, sin valoraciones ni horarios):\n'+(await nearbyShops()||'Nada a 600 m.'))}catch(e){say('No he podido consultar locales.')}
+  let key=store('gkey');
+  if(!key){key=(prompt('Pega tu clave de Google Maps (solo se guarda en este móvil):')||'').trim();if(!key)return;store('gkey',key)}
+  try{await loadGoogle(key);showFood(choose(await searchFood()))}
+  catch(e){say('No he podido consultar Google: '+e.message)}
 };
 $('talk').onclick=async()=>{
   if(!pos){say('Pulsa primero "Empezar paseo".');return}
