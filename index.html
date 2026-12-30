@@ -33,7 +33,6 @@ a{color:inherit}
 <button id="next">Siguiente</button>
 <button id="auto">Aviso al acercarme: no</button>
 <button id="food">Comer</button>
-<button id="shop">Comprar</button>
 </div>
 <div id="log"><div id="places"></div></div>
 <form id="form">
@@ -91,12 +90,6 @@ function draw(){
   if(!list.length)$('places').textContent='No hay nada catalogado en Wikipedia a 1,5 km. Puedes preguntarme igualmente.';
 }
 
-async function nearbyShops(){
-  const q='[out:json][timeout:20];nwr(around:600,'+pos.lat+','+pos.lon+')[name][~"^(amenity|shop)$"~"bakery|gift|books|craft|deli"];out center 30;';
-  const d=await getJSON('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
-  return d.elements.map(e=>{const c=e.center||e;return e.tags.name+' ('+(e.tags.amenity||e.tags.shop)+', '+dist(pos,{lat:c.lat,lon:c.lon})+' m'+(e.tags.cuisine?', '+e.tags.cuisine:'')+')'}).join('\n');
-}
-
 /* Narración: texto de Wikipedia, sin IA */
 const WANTED=/(Historia|Arquitect|Arte|Descripci|Patrimonio|Curiosidad|Leyenda|Anécdot|Geograf|Geolog|Naturaleza|Medio|Relieve|Flora|Fauna|Monument|Edificio)/i;
 function split(full){
@@ -124,11 +117,6 @@ $('here').onclick=()=>{
 $('more').onclick=()=>{const s=sections.shift();s?read(s.title,s.text):say('No tengo más sobre esto.')};
 $('next').onclick=()=>{const p=pos&&sorted().find(x=>!told.has(x.title));p?tell(p):say('No me quedan sitios nuevos cerca.')};
 $('auto').onclick=()=>{auto=!auto;$('auto').textContent='Aviso al acercarme: '+(auto?'sí':'no');$('auto').classList.toggle('on',auto)};
-$('shop').onclick=async()=>{
-  if(!pos){say('Pulsa primero "Empezar paseo".');return}
-  try{say('Tiendas a menos de 600 m (OpenStreetMap):\n'+(await nearbyShops()||'Nada a 600 m.'))}catch(e){say('No he podido consultar tiendas.')}
-};
-
 /* Comer: datos de Google. La clave la escribe el usuario y se queda en su móvil, nunca en el código */
 let gmaps=null;
 function loadGoogle(key){
@@ -159,7 +147,8 @@ async function searchFood(){
   const {places:found}=await Place.searchNearby({
     fields:['displayName','rating','userRatingCount','priceLevel','priceRange','primaryTypeDisplayName','location','googleMapsURI'],
     locationRestriction:{center:{lat:pos.lat,lng:pos.lon},radius:800},
-    includedTypes:['restaurant','cafe','bar','meal_takeaway'],
+    includedTypes:['restaurant'],
+    excludedPrimaryTypes:['supermarket','grocery_store','convenience_store','bakery','liquor_store','market','shopping_mall','department_store','gas_station','store','cafe','coffee_shop','bar','ice_cream_shop'],
     maxResultCount:20,language:'es',region:'es'
   });
   return found;
