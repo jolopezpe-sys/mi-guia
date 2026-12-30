@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mi guía</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
+#map{flex:0 0 38%}
+#bar,#form{display:flex;gap:6px;padding:8px;flex-wrap:wrap}
+button{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid #8886;background:#8882;color:inherit}
+button.on,#talk{background:#1f6f5f;color:#fff}
+#log{flex:1;overflow:auto;padding:0 12px}
+#log p{white-space:pre-wrap}
+.me{opacity:.65;text-align:right}
+.src{font-size:13px;opacity:.7}
+#places button{display:block;width:100%;text-align:left;margin:4px 0}
+#q{flex:1;min-width:0;font:inherit;padding:10px;border-radius:10px;border:1px solid #8886}
+#form{padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+a{color:inherit}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="bar">
+<button id="start" class="on">Empezar paseo</button>
+<button id="here">Cuéntame esto</button>
+<button id="pause">Pausa</button>
+<button id="more">Más</button>
+<button id="next">Siguiente</button>
+<button id="auto">Aviso al acercarme: no</button>
+<button id="food">Comer y comprar</button>
+</div>
+<div id="log"><div id="places"></div></div>
+<form id="form">
+<button type="button" id="talk">Preguntar a mi asistente</button>
+</form>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let pos=null,places=[],town=null,townSections=[],map,me,marks,current=null,sections=[],busy=false,auto=false,watch=null,lastLoad=null;
+const told=new Set();
+
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+function say(text,cls){const p=document.createElement('p');p.textContent=text;if(cls)p.className=cls;$('log').appendChild(p);p.scrollIntoView({block:'nearest'});return p}
+function dist(a,b){const r=Math.PI/180,x=(b.lon-a.lon)*r*Math.cos((a.lat+b.lat)*r/2),y=(b.lat-a.lat)*r;return Math.round(Math.hypot(x,y)*6371000)}
+async function getJSON(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error('Error '+r.status);return r.json()}
+
+/* Voz: frase a frase, porque Chrome corta las locuciones largas */
+let queue=[],idx=0,paused=false,token=0;
+function speak(t){token++;speechSynthesis.cancel();queue=t.match(/[^.!?…]+[.!?…]*/g)||[t];idx=0;paused=false;$('pause').textContent='Pausa';playNext(token)}
+function playNext(tk){if(tk!==token||paused||idx>=queue.length)return;const u=new SpeechSynthesisUtterance(queue[idx]);u.lang='es-ES';u.onend=()=>{if(tk===token){idx++;playNext(tk)}};speechSynthesis.speak(u)}
+function speaking(){return !paused&&idx<queue.length}
+$('pause').onclick=()=>{paused=!paused;token++;speechSynthesis.cancel();$('pause').textContent=paused?'Seguir':'Pausa';if(!paused)playNext(token)};
+
+async function loadPlaces(){
+  const u='https://es.wikipedia.org/w/api.php?origin=*&format=json&action=query&generator=geosearch&ggscoord='+pos.lat+'%7C'+pos.lon+'&ggsradius=1500&ggslimit=20&prop=extracts%7Ccoordinates%7Cinfo&inprop=url&exintro=1&explaintext=1&exlimit=20&colimit=max';
+  const d=await getJSON(u);
+  places=Object.values(d.query?.pages||{}).filter(p=>p.coordinates).map(p=>({title:p.title,text:(p.extract||'').slice(0,2500),url:p.fullurl,lat:p.coordinates[0].lat,lon:p.coordinates[0].lon}));
+  lastLoad={...pos};
+  draw();
+}
+/* Artículo del municipio: de ahí salen geología, naturaleza e historia local */
+async function loadTown(){
+  try{
+    const g=await getJSON('https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&accept-language=es&lat='+pos.lat+'&lon='+pos.lon);
+    const name=g.address?.city||g.address?.town||g.address?.village||g.address?.municipality;
+    if(!name||name===town)return;
+    const d=await getJSON('https://es.wikipedia.org/w/api.php?origin=*&format=json&action=query&prop=extracts&explaintext=1&redirects=1&titles='+encodeURIComponent(name));
+    const full=Object.values(d.query.pages)[0].extract||'';
+    townSections=split(full);
+    town=name;
+  }catch(e){console.warn(e)}
+}
+function sorted(){return places.map(p=>({...p,d:dist(pos,p)})).sort((a,b)=>a.d-b.d)}
+function draw(){
+  marks.clearLayers();$('places').replaceChildren();
+  const list=sorted();
+  list.forEach((p,i)=>{
+    const label=(i+1)+'. '+p.title+' · '+p.d+' m';
+    const box=document.createElement('div'),a=document.createElement('a');
+    a.textContent='Llévame';a.target='_blank';a.href='https://www.google.com/maps/dir/?api=1&travelmode=walking&destination='+p.lat+','+p.lon;
+    box.append(label,document.createElement('br'),a);
+    L.marker([p.lat,p.lon],{title:p.title}).bindPopup(box).addTo(marks);
+    const b=document.createElement('button');b.textContent=label;b.onclick=()=>tell(p);$('places').appendChild(b);
+  });
+  if(!list.length)$('places').textContent='No hay nada catalogado en Wikipedia a 1,5 km. Puedes preguntarme igualmente.';
+}
+
+async function nearbyShops(){
+  const q='[out:json][timeout:20];nwr(around:600,'+pos.lat+','+pos.lon+')[name][~"^(amenity|shop)$"~"restaurant|cafe|bar|bakery|ice_cream|gift|books|craft|deli"];out center 30;';
+  const d=await getJSON('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
+  return d.elements.map(e=>{const c=e.center||e;return e.tags.name+' ('+(e.tags.amenity||e.tags.shop)+', '+dist(pos,{lat:c.lat,lon:c.lon})+' m'+(e.tags.cuisine?', '+e.tags.cuisine:'')+')'}).join('\n');
+}
+
+/* Narración: texto de Wikipedia, sin IA */
+const WANTED=/(Historia|Arquitect|Arte|Descripci|Patrimonio|Curiosidad|Leyenda|Anécdot|Geograf|Geolog|Naturaleza|Medio|Relieve|Flora|Fauna|Monument|Edificio)/i;
+function split(full){
+  return full.split(/\n(?=== [^=])/).map((s,i)=>{const m=s.match(/^== (.*?) ==/);return{title:m?m[1]:'',text:s.replace(/^=+.*=+$/gm,'').replace(/\n{2,}/g,'\n').trim(),intro:i===0}})
+    .filter(s=>s.text&&(s.intro||WANTED.test(s.title)));
+}
+function read(title,text){const t=(title?title+'. ':'')+text;say(t);speak(t)}
+async function tell(p){
+  if(busy)return;busy=true;current=p;told.add(p.title);say(p.title,'me');
+  try{
+    const d=await getJSON('https://es.wikipedia.org/w/api.php?origin=*&format=json&action=query&prop=extracts&explaintext=1&redirects=1&titles='+encodeURIComponent(p.title));
+    sections=split(Object.values(d.query.pages)[0].extract||p.text);
+    const first=sections.shift();
+    read(p.title,first?first.text:'No hay texto sobre este sitio.');
+    if(p.url){const a=document.createElement('a');a.href=p.url;a.target='_blank';a.className='src';a.textContent='Fuente: Wikipedia, '+p.title;$('log').appendChild(a)}
+  }catch(e){say('No ha podido ser: '+e.message)}
+  busy=false;
+}
+$('here').onclick=()=>{
+  if(!pos){say('Pulsa primero "Empezar paseo".');return}
+  current={title:town||'este lugar'};sections=[...townSections];
+  const first=sections.shift();
+  first?read(town,first.text):say('No tengo información de este municipio.');
+};
+$('more').onclick=()=>{const s=sections.shift();s?read(s.title,s.text):say('No tengo más sobre esto.')};
+$('next').onclick=()=>{const p=pos&&sorted().find(x=>!told.has(x.title));p?tell(p):say('No me quedan sitios nuevos cerca.')};
+$('auto').onclick=()=>{auto=!auto;$('auto').textContent='Aviso al acercarme: '+(auto?'sí':'no');$('auto').classList.toggle('on',auto)};
+$('food').onclick=async()=>{
+  if(!pos){say('Pulsa primero "Empezar paseo".');return}
+  try{say('Cerca de ti (OpenStreetMap, sin valoraciones ni horarios):\n'+(await nearbyShops()||'Nada a 600 m.'))}catch(e){say('No he podido consultar locales.')}
+};
+$('talk').onclick=async()=>{
+  if(!pos){say('Pulsa primero "Empezar paseo".');return}
+  token++;speechSynthesis.cancel();idx=queue.length;
+  const text='Eres mi guía turístico. Estoy en '+pos.lat.toFixed(5)+', '+pos.lon.toFixed(5)+(town?' ('+town+')':'')+(current?', hablando de "'+current.title+'"':'')+'. Responde en español, breve, distingue hechos de leyendas y di lo que no sepas. No recomiendes comida ni tiendas si no lo pido. Mi pregunta: ';
+  try{if(navigator.share)await navigator.share({text});else{await navigator.clipboard.writeText(text);say('Texto copiado: pégalo en tu asistente.')}}catch(e){}
+};
+
+async function keepAwake(){try{await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&watch!==null)keepAwake()});
+
+let loading=false;
+async function moved(g){
+  pos={lat:g.coords.latitude,lon:g.coords.longitude};
+  me.setLatLng([pos.lat,pos.lon]);
+  if(!lastLoad)map.setView([pos.lat,pos.lon],16);
+  if(loading)return;
+  if(!lastLoad||dist(lastLoad,pos)>150){
+    loading=true;
+    try{await Promise.all([loadPlaces(),loadTown()])}catch(e){say('No he podido cargar los sitios: '+e.message)}
+    loading=false;
+  }
+  if(auto&&!busy&&!speaking()&&!paused){const p=sorted().find(x=>x.d<80&&!told.has(x.title));if(p)tell(p)}
+}
+$('start').onclick=()=>{
+  if(watch!==null)return;
+  speechSynthesis.speak(new SpeechSynthesisUtterance('Vamos allá.'));
+  keepAwake();
+  watch=navigator.geolocation.watchPosition(moved,e=>say('Sin ubicación: '+e.message),{enableHighAccuracy:true,maximumAge:5000});
+  $('start').textContent='En marcha';
+};
+
+map=L.map('map').setView([40.4735,-3.8718],14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+me=L.circleMarker([40.4735,-3.8718],{radius:8,color:'#d33',fillOpacity:.9}).addTo(map);
+marks=L.layerGroup().addTo(map);
+</script>
+</body>
+</html>
